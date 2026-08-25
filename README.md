@@ -167,3 +167,8 @@ QL_IMAGE=my-quakelive-image just up
 ```
 
 `docker/README.md` has the manual test procedure — what to try in game, and the escape-hatch matrix worth walking through after any change to the loop.
+
+## Review
+Use this AI review guide: https://github.com/dngrtech/minqlx-plugin-review/blob/main/minqlx-plugin-review/SKILL.md.
+
+Thanks [Doomsday](https://github.com/D00MSDAYDEVICE), [rage](https://github.com/dngrtech) 
