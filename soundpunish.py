@@ -486,6 +486,11 @@ class soundpunish(minqlx.Plugin):
             # answers "still reading the soundpacks", forever, with nothing
             # said to whoever asked.
             self.logger.exception("soundpunish: scan failed")
+            # A rescan that dies keeps whatever the last good one built. A
+            # first scan that dies would otherwise leave the plugin with no
+            # sounds at all, since the fallback lives past the crash point.
+            if not self._index:
+                self._install_fallback()
             if caller:
                 self._tell(caller.id, caller.steam_id,
                     "^1Scan failed: {}^7. See the server log.".format(type(e).__name__))
@@ -533,12 +538,9 @@ class soundpunish(minqlx.Plugin):
         self._packs = packs
 
         if not self._index:
-            self.logger.warning("soundpunish: found no usable sounds in {} pk3(s), "
-                "falling back to a handful of stock paths".format(len(self.pk3_paths())))
-            self._index = {n: (p, s, "fallback")
-                           for n, (p, s) in FALLBACK_TRACKS.items()}
-            self._by_path = {p.lower(): (p, s) for p, s in FALLBACK_TRACKS.values()}
-            self._packs = {"fallback": len(self._index)}
+            self.logger.warning("soundpunish: found no usable sounds in {} pk3(s)"
+                .format(len(self.pk3_paths())))
+            self._install_fallback()
 
         packs = ", ".join("{} ({})".format(name, self._packs[name])
                           for name in sorted(self._packs)) or "none"
@@ -553,39 +555,66 @@ class soundpunish(minqlx.Plugin):
         if caller:
             self._tell(caller.id, caller.steam_id, "^7" + summary)
 
+    def _install_fallback(self):
+        """Enough stock paths to stay usable when discovery gave us nothing."""
+        self.logger.warning("soundpunish: falling back to {} stock path(s)"
+            .format(len(FALLBACK_TRACKS)))
+        self._index = {n: (p, s, "fallback") for n, (p, s) in FALLBACK_TRACKS.items()}
+        self._by_path = {p.lower(): (p, s) for p, s in FALLBACK_TRACKS.values()}
+        self._packs = {"fallback": len(FALLBACK_TRACKS)}
+
     def _index_archive(self, archive, pack):
         """Usable sounds in one open pk3, plus a count of what was rejected."""
         entries, skipped = [], 0
 
         for entry in archive.namelist():
-            low = entry.lower()
-            if not low.startswith("sound/") or not low.endswith(SOUND_EXT):
-                continue
+            # Guarded per entry, not per archive: one unusable track should
+            # cost that track and nothing else. sound_info already swallows
+            # read and parse errors, so nothing below is known to throw - this
+            # is for the case nobody thought of, because the alternative is
+            # losing a whole pack to one bad file.
+            try:
+                found, rejected = self._read_entry(archive, entry, pack)
+            except Exception as e:
+                self.logger.warning("soundpunish: skipping an entry in {}: {}"
+                    .format(pack, e))
+                found, rejected = None, 1
 
-            # An archive entry name ends up inside a server command, so it gets
-            # the same allow-list as anything a player types. A crafted pk3
-            # could otherwise smuggle a newline through.
-            if not PATH_RE.match(entry):
-                self.logger.warning("soundpunish: skipping {} in {}, unsafe "
-                    "characters in the path".format(entry, pack))
-                skipped += 1
-                continue
-
-            info = sound_info(archive, entry)
-            if not info:
-                skipped += 1
-                continue
-
-            channels, length = info
-            # The sfx loader refuses anything that isn't mono, so a stereo file
-            # here would just be silence in game.
-            if channels != 1 or length <= 0:
-                skipped += 1
-                continue
-
-            entries.append((entry, length, pack))
+            if found:
+                entries.append(found)
+            skipped += rejected
 
         return entries, skipped
+
+    def _read_entry(self, archive, entry, pack):
+        """One archive entry -> (sound tuple or None, 1 if rejected else 0).
+
+        Rejected means it looked like a sound and we couldn't use it, which is
+        worth counting. Anything that isn't a sound file at all doesn't count.
+        """
+        low = entry.lower()
+        if not low.startswith("sound/") or not low.endswith(SOUND_EXT):
+            return None, 0
+
+        # An archive entry name ends up inside a server command, so it gets the
+        # same allow-list as anything a player types. A crafted pk3 could
+        # otherwise smuggle a newline through.
+        if not PATH_RE.match(entry):
+            self.logger.warning("soundpunish: skipping {} in {}, unsafe "
+                "characters in the path".format(entry, pack))
+            return None, 1
+
+        info = sound_info(archive, entry)
+        if not info:
+            return None, 1
+
+        channels, length = info
+        # The sfx loader refuses anything that isn't mono, so a stereo file here
+        # would just be silence in game.
+        if channels != 1 or length <= 0:
+            return None, 1
+
+        return (entry, length, pack), 0
 
     @staticmethod
     def _name_sounds(found):

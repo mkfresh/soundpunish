@@ -142,12 +142,12 @@ Needs [uv](https://docs.astral.sh/uv/), [just](https://just.systems), and Docker
 ```bash
 uv sync          # pulls CPython 3.8, no dependencies to resolve
 just             # list every task
-just ci          # what you run before pushing: compile + 105 checks
+just ci          # what you run before pushing: compile + 116 checks
 ```
 
 | Task | Does |
 |---|---|
-| `just test` | The 105-check suite |
+| `just test` | The 116-check suite |
 | `just check` | Byte-compile the plugin and the suite |
 | `just compat` | Assert the source still parses as Python 3.8 |
 | `just up` | Start the test server and redis |

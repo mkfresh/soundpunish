@@ -16,7 +16,7 @@ default:
 
 # ---------------------------------------------------------------- code
 
-# Run the test suite (105 checks, no dependencies)
+# Run the test suite (116 checks, no dependencies)
 test:
     uv run tests/test_soundpunish.py
 

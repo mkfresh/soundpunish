@@ -582,6 +582,7 @@ try:
           any("unreadable" in m for m in caller.told))
 
     # A hard failure inside scan() itself, past the per-archive guard.
+    # A *rescan* that dies keeps whatever the last good scan built.
     wedged2 = reset(fs_basepath=stock_root, fs_homepath=stock_root)
     _victim, caller2 = ROSTER
     caller2.told = []
@@ -589,9 +590,50 @@ try:
                            side_effect=RuntimeError("boom")):
         wedged2.commands["soundpunishscan"](caller2, ["!soundpunishscan"], None)
     check("scan clears its flag even when it throws", not wedged2._scanning)
+    check("a failed rescan keeps the sounds the last good one found",
+          set(wedged2._index) == set(TEST_SOUNDS))
     check("and still reports the failure", any("failed" in m.lower() for m in caller2.told))
     wedged2.commands["soundpunish"](caller2, ["!soundpunish", "0", "scatman"], None)
     check("sentences still work after a failed scan", bool(wedged2._targets))
+
+    # A *first* scan that dies has nothing to keep, so the fallback has to
+    # cover it - otherwise the plugin has zero sounds and every sentence
+    # answers "unknown sound".
+    cold = reset(fs_basepath=stock_root, fs_homepath=stock_root)
+    cold._index, cold._by_path, cold._packs = {}, {}, {}
+    _victim, caller3 = ROSTER
+    caller3.told = []
+    with mock.patch.object(soundpunish.soundpunish, "_name_sounds",
+                           side_effect=RuntimeError("boom")):
+        cold.commands["soundpunishscan"](caller3, ["!soundpunishscan"], None)
+    check("a first scan that dies still leaves usable sounds",
+          set(cold._index) == set(soundpunish.FALLBACK_TRACKS))
+    check("and those fallback sounds actually resolve",
+          cold._resolve("yousuck") is not None)
+
+    # --- 24e. one poison track must not cost the whole pack -------------
+    # sound_info swallows read and parse errors itself, so this reaches past
+    # it and breaks the call site - the case where something nobody predicted
+    # throws while a specific file is being looked at.
+    real_sound_info = soundpunish.sound_info
+
+    def explode_on_long(archive, name):
+        if name.endswith("long.wav"):
+            raise RuntimeError("poison track")
+        return real_sound_info(archive, name)
+
+    poisoned = reset(fs_basepath=stock_root, fs_homepath=stock_root)
+    poisoned._index, poisoned._by_path, poisoned._packs = {}, {}, {}
+    with mock.patch.object(soundpunish, "sound_info", explode_on_long):
+        poisoned.scan()
+
+    check("the poison track is dropped",
+          not any(p.endswith("long.wav") for p in poisoned._by_path))
+    check("every other sound in that pack still loads",
+          sorted(poisoned._by_path) == ["sound/other/short.wav",
+                                        "sound/testpack/short.wav"])
+    check("the pack is not written off as unreadable",
+          poisoned._packs.get("mypack") == 2)
 
     # --- 25. an archive entry name is untrusted input -------------------
     # A pk3 is a file someone downloaded. Its entry names reach
