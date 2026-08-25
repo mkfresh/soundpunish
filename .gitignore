@@ -1,0 +1,9 @@
+__pycache__/
+*.py[cod]
+.venv/
+
+# uv.lock is deliberately NOT ignored - this is an application, not a library,
+# so the lock belongs in the repo even though there is nothing in it to lock.
+
+# Extracted workshop pk3s and anything else pulled down while testing
+*.pk3

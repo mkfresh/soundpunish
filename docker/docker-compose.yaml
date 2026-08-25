@@ -1,0 +1,82 @@
+services:
+  redis:
+    image: redis:alpine
+    ports:
+      - "6380:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 2s
+      retries: 15
+
+  soundpunish-test:
+    # Upstream image, ~1.1 GB compressed on first pull. If you already have a
+    # ql-docker image built locally, point at it instead and skip the download:
+    #   QL_IMAGE=my-quakelive-image docker compose up -d
+    image: ${QL_IMAGE:-jamesla/quakelive:latest}
+    stdin_open: true
+    tty: true
+    ports:
+      # 27960 is normally taken by a running Quake Live client on the same box.
+      - "27963:27960/udp"
+      - "28963:28963/tcp"   # zmq rcon
+    depends_on:
+      # Waiting for "started" isn't enough - minqlx reads the whole sentence
+      # table at plugin load, and if redis isn't answering yet it logs a warning
+      # and carries on with persistence silently disabled.
+      redis:
+        condition: service_healthy
+    volumes:
+      # Bind-mounted rather than baked into an image, so editing the plugin on
+      # the host and running !reload soundpunish in-game is the whole edit loop.
+      - ../soundpunish.py:/qlds/minqlx-plugins/soundpunish.py:ro
+    environment:
+      ACCESS: |
+        YOUR_STEAM_ID_HERE|admin
+      SERVER_CFG: |
+        set net_ip "0.0.0.0"
+        set sv_hostname "soundpunish test"
+        set sv_tags "soundpunish,test"
+        set g_password ""
+        set sv_strictAuth "0"
+        set sv_lanForceRate "1"
+
+        // Rcon, bound on all interfaces and published above so it's actually
+        // reachable from the host.
+        set zmq_rcon_enable "1"
+        set zmq_rcon_ip "0.0.0.0"
+        set zmq_rcon_port "28963"
+        set zmq_rcon_password "soundpunish"
+
+        // FFA on a small map: connect and you're spawned, no warmup to sit through.
+        set sv_maxclients "16"
+        set g_gametype "0"
+        set serverstartup "map campgrounds ffa"
+
+        // minqlx core. qlx_owner is what grants permission 5; the access file
+        // above is QL's own list and doesn't feed minqlx.
+        set qlx_owner "YOUR_STEAM_ID_HERE"
+        // 'workshop' publishes qlx_workshopReferences into configstring 715,
+        // which is what tells connecting clients to pull the item from Steam.
+        // Without it the server has the pk3 but nobody else does.
+        set qlx_plugins "plugin_manager, essentials, workshop, soundpunish"
+        set qlx_workshopReferences "620087103"
+        set qlx_redisAddress "redis"
+
+        // soundpunish settings, tweakable here instead of in the plugin
+        set qlx_soundPunishTrack "scatman"
+        set qlx_soundPunishInterval "0"
+        set qlx_soundPunishMusic "music/sonic1.ogg"
+        set qlx_soundPunishMusicInterval "20"
+        set qlx_soundPunishDefaultDuration "0"
+        set qlx_soundPunishTellVictim "1"
+        set qlx_soundPunishAnnounce "1"
+        set qlx_soundPunishDebug "1"
+      MAP_POOL: |
+        campgrounds|ffa
+        bloodrun|ffa
+      # Funny Sounds Pack for Minqlx - 242 sounds under sound/funnysounds/.
+      # The server downloads these at startup; clients get them via the
+      # qlx_workshopReferences above.
+      WORKSHOP_IDS: |
+        620087103

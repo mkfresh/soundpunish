@@ -1,0 +1,19 @@
+[project]
+name = "soundpunish"
+version = "1.1.0"
+description = "A minqlx plugin that sentences a Quake Live player to a private, looping soundtrack"
+readme = "README.md"
+# The floor is not a preference. The plugin runs inside the Python that minqlx
+# embeds in the dedicated server, which on the standard ql-docker image
+# (ubuntu:20.04) is 3.8. .python-version pins the dev venv to the same 3.8 on
+# purpose: run the tests on anything newer and 3.9+ syntax or stdlib calls sail
+# through locally, then fail on the server where it matters.
+requires-python = ">=3.8"
+
+# No runtime dependencies on purpose. minqlx is not on PyPI - it is provided by
+# the running server, and the test suite stubs it. `uv sync` gives you an
+# interpreter to run the tests with, nothing more.
+dependencies = []
+
+[tool.uv]
+package = false
