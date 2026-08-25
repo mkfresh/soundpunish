@@ -16,7 +16,7 @@ default:
 
 # ---------------------------------------------------------------- code
 
-# Run the test suite (99 checks, no dependencies)
+# Run the test suite (105 checks, no dependencies)
 test:
     uv run tests/test_soundpunish.py
 
@@ -103,9 +103,14 @@ install qlds_path:
 # server where every command is silently ignored rather than an error.
 _check-steamid:
     #!/usr/bin/env sh
-    if grep -q YOUR_STEAM_ID_HERE docker/docker-compose.yaml; then
-        echo "docker/docker-compose.yaml still has YOUR_STEAM_ID_HERE."
-        echo "Set ACCESS and qlx_owner to your SteamID64 first, or every"
-        echo "command will be silently ignored - you get permission 0."
+    # Check the resolved config, not the file: the file carries the placeholder
+    # as a default, and docker/.env is what's meant to override it.
+    if {{compose}} config 2>/dev/null | grep -q YOUR_STEAM_ID_HERE; then
+        echo "No SteamID64 set, so you would connect with permission 0 and"
+        echo "every command would be silently ignored - which looks exactly"
+        echo "like a broken plugin."
+        echo
+        echo "  echo 'STEAM_ID=7656...' > docker/.env"
+        echo
         exit 1
     fi

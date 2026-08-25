@@ -28,7 +28,6 @@ import glob
 import json
 import minqlx
 import os
-import random
 import re
 import struct
 import time
@@ -41,6 +40,8 @@ VERSION = "2.0"
 # length to pace itself, and the sfx loader silently refuses anything that isn't
 # mono, so both facts have to come from the file rather than from a guess.
 SOUND_EXT = (".ogg", ".wav")
+# Skipped entirely - see scan(). These are the stock install, not soundpacks.
+STOCK_PACKS = ("pak00", "bin")
 
 # Only used when a scan turns up nothing at all, e.g. an install where
 # fs_basepath doesn't lead anywhere readable. Not a curated list - just enough
@@ -69,10 +70,7 @@ ARM_DELAY = 3.0
 MAX_IDLE = 3600.0
 
 DB_KEY = "minqlx:soundpunish"
-# Sounds a rotation may hold. Rotations are persisted as JSON per player, and a
-# pack selector could otherwise hand us a thousand entries.
-MAX_ROTATION = 64
-PERSISTED = ("paths", "interval", "music", "music_interval", "expires")
+PERSISTED = ("path", "length", "interval", "music", "music_interval", "expires")
 # Anchored with \Z rather than $: in Python $ also matches just before a
 # trailing newline, so a "$"-anchored allow-list passes "sound/x.ogg\n" - and a
 # newline in a server command is a second command. Every path reaching
@@ -163,7 +161,7 @@ class soundpunish(minqlx.Plugin):
         self.add_hook("unload", self.handle_unload)
         self.add_hook("frame", self.handle_frame)
 
-        self.add_command("soundpunish", self.cmd_soundpunish, 3, usage="<id> [sound|pack|a,b,c] [minutes]")
+        self.add_command("soundpunish", self.cmd_soundpunish, 3, usage="<id> [sound] [minutes]")
         self.add_command(("unsoundpunish", "pardon"), self.cmd_unsoundpunish, 3, usage="<id>|all")
         self.add_command("soundpunishes", self.cmd_soundpunishes, 3)
         self.add_command("soundpunishtracks", self.cmd_soundpunishtracks, 3, usage="[search]")
@@ -191,7 +189,7 @@ class soundpunish(minqlx.Plugin):
         self._targets = {}
         self._next_due = 0.0
 
-        # name -> (path, seconds, pack, is_custom), built by _scan().
+        # name -> (path, seconds, pack), built by scan().
         self._index = {}
         self._by_path = {}
         self._packs = {}
@@ -253,16 +251,11 @@ class soundpunish(minqlx.Plugin):
             player = players.get(steam_id)
             if player is not None:
                 if now >= target["next"]:
-                    # Rotating rather than repeating one sound is what keeps
-                    # short intervals audible: the engine drops a repeat of the
-                    # same sound within 50ms and caps it at 8 concurrent copies
-                    # (snd_dma.c:553-567), and both limits are per sound.
-                    target["idx"] = (target["idx"] + 1) % len(target["paths"])
-                    path, length = target["paths"][target["idx"]]
-                    # No interval means this sound runs for exactly as long as
-                    # it lasts, then the next one starts.
-                    target["next"] = now + max(MIN_INTERVAL, target["interval"] or length)
-                    self._fire(player, "playSound", path, debug)
+                    # No interval means the sound runs for exactly as long as it
+                    # lasts, then starts again.
+                    target["next"] = now + max(
+                        MIN_INTERVAL, target["interval"] or target["length"])
+                    self._fire(player, "playSound", target["path"], debug)
                 next_due = min(next_due, target["next"])
 
                 if target["music"]:
@@ -301,8 +294,8 @@ class soundpunish(minqlx.Plugin):
             return minqlx.RET_STOP_ALL
 
         spec = msg[2] if len(msg) > 2 else self.get_cvar("qlx_soundPunishTrack")
-        paths = self._resolve(spec)
-        if paths is None:
+        resolved = self._resolve(spec)
+        if resolved is None:
             if spec.lower().startswith("music/"):
                 player.tell("^7QL music tracks are stereo and the client's sfx loader refuses those. "
                     "Use ^6qlx_soundPunishMusic^7 for the music channel instead.")
@@ -316,7 +309,7 @@ class soundpunish(minqlx.Plugin):
             return minqlx.RET_STOP_ALL
 
         interval = self._interval()
-        self._sentence(target_player, paths, interval, minutes)
+        self._sentence(target_player, resolved[0], resolved[1], interval, minutes)
 
         if self.get_cvar("qlx_soundPunishTellVictim", bool):
             # Deliberately no hint at s_volume/s_musicvolume. Working out that
@@ -379,7 +372,7 @@ class soundpunish(minqlx.Plugin):
             else:
                 left = "^6indefinite^7"
             player.tell("^6{}^7 ({}) - ^6{}^7 sound(s) {}, music ^6{}^7, {}"
-                .format(here.name if here else "offline", steam_id, len(target["paths"]),
+                .format(here.name if here else "offline", steam_id, target["path"],
                     "every ^6{:g}^7s".format(target["interval"]) if target["interval"]
                     else "back to back", target["music"] or "off", left))
 
@@ -402,7 +395,7 @@ class soundpunish(minqlx.Plugin):
 
             player.tell("^5{}^7 match(es) for ^6{}^7:".format(len(hits), term))
             for name in hits[:40]:
-                path, length, pack, _custom = self._index[name]
+                path, length, pack = self._index[name]
                 player.tell("^6{:<24}^7 {:>6.1f}s  ^7{}".format(name, length, pack))
             if len(hits) > 40:
                 player.tell("^7...and ^6{}^7 more. Narrow the search.".format(len(hits) - 40))
@@ -427,7 +420,7 @@ class soundpunish(minqlx.Plugin):
         # Set here rather than inside the thread: two calls in the same tick
         # would both pass the check above before either thread started.
         self._scanning = True
-        self.scan()
+        self.scan(player)
         return minqlx.RET_STOP_ALL
 
     # ====================================================================
@@ -435,30 +428,26 @@ class soundpunish(minqlx.Plugin):
     # ====================================================================
 
     def _resolve(self, spec):
-        """Turns a pack name, a sound name, a path, or a comma-separated mix of
-        those into a list of [path, length]. None if anything doesn't
-        resolve."""
+        """A sound name or an explicit path -> (path, seconds). None if it
+        doesn't resolve to anything the client could play."""
         spec = spec.strip()
+        if not spec:
+            return None
 
-        if spec.lower() in self._packs:
-            # A whole soundpack. Shuffled, because taking the first 64 entries
-            # of a pack alphabetically is a worse rotation than a random slice.
-            pack = spec.lower()
-            parts = [n for n, e in self._index.items() if e[2] == pack]
-            random.shuffle(parts)
-            parts = parts[:MAX_ROTATION]
-        else:
-            parts = spec.split(",")
+        entry = self._index.get(spec.lower())
+        if entry:
+            return entry[0], entry[1]
 
-        paths = []
-        for part in parts:
-            resolved = self._resolve_part(part.strip())
-            if resolved is None:
-                return None
-            if resolved[0]:
-                paths.append(list(resolved))
+        # An explicit path, for anything the scan didn't reach - a sound in a
+        # pack you have but haven't referenced, say. The "/" keeps a mistyped
+        # name from being read as one, and PATH_RE keeps anything odd out of
+        # the server command.
+        if ("/" in spec and PATH_RE.match(spec)
+                and not spec.lower().startswith("music/")):
+            known = self._by_path.get(spec.lower())
+            return known if known else (spec, UNKNOWN_LENGTH)
 
-        return paths[:MAX_ROTATION] or None
+        return None
 
     # ====================================================================
     #                        SOUNDPACK DISCOVERY
@@ -481,7 +470,7 @@ class soundpunish(minqlx.Plugin):
         return found
 
     @minqlx.thread
-    def scan(self):
+    def scan(self, caller=None):
         """Index every usable sound in every loaded pk3.
 
         Runs off the main thread: reading a thousand-odd headers out of a
@@ -494,9 +483,14 @@ class soundpunish(minqlx.Plugin):
 
         for pk3 in self.pk3_paths():
             pack = os.path.splitext(os.path.basename(pk3))[0].lower()
-            # pak00 is the stock install; anything else was added deliberately,
-            # which is what the 'songs' preset keys off.
-            custom = pack not in ("pak00", "bin")
+            # Soundpacks only. The stock pak is 1000-odd engine sounds - weapon
+            # fires, footsteps, item pickups - which nobody wants to be
+            # sentenced to, and it is also where every duplicated filename
+            # lives: it ships .ogg and .wav of the same sound, so half of them
+            # would shadow the other half out of the name index. Skipping it
+            # is what makes every remaining sound addressable by name.
+            if pack in STOCK_PACKS:
+                continue
             try:
                 archive = zipfile.ZipFile(pk3)
             except Exception as e:
@@ -505,7 +499,7 @@ class soundpunish(minqlx.Plugin):
                 continue
 
             try:
-                entries, dropped = self._index_archive(archive, pack, custom)
+                entries, dropped = self._index_archive(archive, pack)
             finally:
                 archive.close()
 
@@ -523,18 +517,25 @@ class soundpunish(minqlx.Plugin):
         if not self._index:
             self.logger.warning("soundpunish: found no usable sounds in {} pk3(s), "
                 "falling back to a handful of stock paths".format(len(self.pk3_paths())))
-            self._index = {n: (p, s, "fallback", False)
+            self._index = {n: (p, s, "fallback")
                            for n, (p, s) in FALLBACK_TRACKS.items()}
             self._by_path = {p.lower(): (p, s) for p, s in FALLBACK_TRACKS.values()}
             self._packs = {"fallback": len(self._index)}
 
-        self.logger.info("soundpunish: {} sound(s) from {} pack(s) in {:.1f}s, "
-            "{} name(s) to address them by, {} skipped as stereo or unreadable{}"
-            .format(len(self._by_path), len(self._packs), time.time() - started,
-                    len(self._index), skipped,
-                    ", {} pk3(s) unreadable".format(unreadable) if unreadable else ""))
+        packs = ", ".join("{} ({})".format(name, self._packs[name])
+                          for name in sorted(self._packs)) or "none"
+        summary = ("{} sound(s) in {:.1f}s from {}; {} name(s) to address them by"
+                   "{}{}".format(
+                       len(self._by_path), time.time() - started, packs,
+                       len(self._index),
+                       ", {} skipped as stereo or unreadable".format(skipped) if skipped else "",
+                       ", {} pk3(s) unreadable".format(unreadable) if unreadable else ""))
 
-    def _index_archive(self, archive, pack, custom):
+        self.logger.info("soundpunish: " + summary)
+        if caller:
+            self._tell(caller.id, caller.steam_id, "^7" + summary)
+
+    def _index_archive(self, archive, pack):
         """Usable sounds in one open pk3, plus a count of what was rejected."""
         entries, skipped = [], 0
 
@@ -564,13 +565,13 @@ class soundpunish(minqlx.Plugin):
                 skipped += 1
                 continue
 
-            entries.append((entry, length, pack, custom))
+            entries.append((entry, length, pack))
 
         return entries, skipped
 
     @staticmethod
     def _name_sounds(found):
-        """Turn (path, length, pack, custom) tuples into addressable names.
+        """Turn (path, length, pack) tuples into addressable names.
 
         A bare filename is the nicest thing to type, but plenty repeat across
         directories - pak00 has a taunt.wav for every character. So every sound
@@ -589,8 +590,8 @@ class soundpunish(minqlx.Plugin):
                 counts[base] = counts.get(base, 0) + 1
 
         index, by_path = {}, {}
-        for path, length, pack, custom in found:
-            value = (path, length, pack, custom)
+        for path, length, pack in found:
+            value = (path, length, pack)
             by_path[path.lower()] = (path, length)
 
             parts = path.split("/")
@@ -640,26 +641,42 @@ class soundpunish(minqlx.Plugin):
 
         return music
 
-    def _sentence(self, target_player, paths, interval, minutes):
+    def _sentence(self, target_player, path, length, interval, minutes):
         self._targets[target_player.steam_id] = {
-            "paths": paths,
+            "path": path,
+            "length": length,
             "interval": interval,
             "music": self._music(),
             "music_interval": max(1.0, self.get_cvar("qlx_soundPunishMusicInterval", float)),
             "expires": time.time() + minutes * 60 if minutes > 0 else 0.0,
             "next": 0.0,
             "music_next": 0.0,
-            "idx": -1,
         }
         self._next_due = 0.0
         self._remember(target_player.steam_id)
 
         target = self._targets[target_player.steam_id]
-        self.logger.info("sentenced {} ({}): {} sound(s) {}, music {}, {}"
-            .format(target_player.clean_name, target_player.steam_id, len(paths),
-                "every {:g}s".format(interval) if interval else "back to back",
+        self.logger.info("sentenced {} ({}): {} {}, music {}, {}"
+            .format(target_player.clean_name, target_player.steam_id, path,
+                "every {:g}s".format(interval) if interval else "on repeat",
                 target["music"] or "off",
                 "{:g} min".format(minutes) if minutes > 0 else "indefinite"))
+
+    @minqlx.next_frame
+    def _tell(self, client_id, steam_id, message):
+        """Say something to a player from a thread.
+
+        scan() runs off the game thread, and engine-facing writes have to be
+        queued back onto a frame. Half a second is long enough for the caller
+        to have disconnected or for the slot to have been reused, so the
+        identity is re-checked rather than a Player object being carried over.
+        """
+        try:
+            player = self.player(client_id)
+        except Exception:
+            return
+        if player and player.steam_id == steam_id:
+            player.tell(message)
 
     def _fire(self, player, command, path, debug):
         """Send one sound command, and say so if anyone's watching the log."""
@@ -788,14 +805,20 @@ class soundpunish(minqlx.Plugin):
         now = time.time()
         for steam_id, value in stored.items():
             try:
-                target = json.loads(value)
-                target = {k: target[k] for k in PERSISTED}
+                stored_target = json.loads(value)
+                # Records written when a sentence could hold a rotation. Keep
+                # the first sound; the rest of that rotation is gone.
+                if "paths" in stored_target and "path" not in stored_target:
+                    first = (stored_target["paths"] or [None])[0]
+                    if isinstance(first, list):
+                        stored_target["path"], stored_target["length"] = first[0], first[1]
+                    else:
+                        stored_target["path"], stored_target["length"] = first, UNKNOWN_LENGTH
+
+                target = {k: stored_target[k] for k in PERSISTED}
                 steam_id = int(steam_id)
-                if not target["paths"]:
-                    raise ValueError("no paths")
-                # Records written before sounds carried their own length.
-                target["paths"] = [p if isinstance(p, list) else [p, UNKNOWN_LENGTH]
-                                   for p in target["paths"]]
+                if not target["path"]:
+                    raise ValueError("no sound")
             except (ValueError, TypeError, KeyError) as e:
                 self.logger.warning("soundpunish: dropping malformed record {}: {}".format(value, e))
                 self._forget(steam_id)
@@ -805,5 +828,5 @@ class soundpunish(minqlx.Plugin):
                 self._forget(steam_id)
                 continue
 
-            target.update({"next": now + ARM_DELAY, "music_next": now + ARM_DELAY, "idx": -1})
+            target.update({"next": now + ARM_DELAY, "music_next": now + ARM_DELAY})
             self._targets[steam_id] = target

@@ -7,3 +7,6 @@ __pycache__/
 
 # Extracted workshop pk3s and anything else pulled down while testing
 *.pk3
+
+# Local Steam ID for the test server
+docker/.env

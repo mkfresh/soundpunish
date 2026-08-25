@@ -32,7 +32,7 @@ services:
       - ../soundpunish.py:/qlds/minqlx-plugins/soundpunish.py:ro
     environment:
       ACCESS: |
-        YOUR_STEAM_ID_HERE|admin
+        ${STEAM_ID:-YOUR_STEAM_ID_HERE}|admin
       SERVER_CFG: |
         set net_ip "0.0.0.0"
         set sv_hostname "soundpunish test"
@@ -55,12 +55,13 @@ services:
 
         // minqlx core. qlx_owner is what grants permission 5; the access file
         // above is QL's own list and doesn't feed minqlx.
-        set qlx_owner "YOUR_STEAM_ID_HERE"
+        set qlx_owner "${STEAM_ID:-YOUR_STEAM_ID_HERE}"
         // 'workshop' publishes qlx_workshopReferences into configstring 715,
         // which is what tells connecting clients to pull the item from Steam.
         // Without it the server has the pk3 but nobody else does.
         set qlx_plugins "plugin_manager, essentials, workshop, soundpunish"
-        set qlx_workshopReferences "620087103"
+        // 620087103 Funny Sounds Pack, 1733859113 West Coast Crew Sound
+        set qlx_workshopReferences "620087103, 1733859113"
         set qlx_redisAddress "redis"
 
         // soundpunish settings, tweakable here instead of in the plugin
@@ -75,8 +76,9 @@ services:
       MAP_POOL: |
         campgrounds|ffa
         bloodrun|ffa
-      # Funny Sounds Pack for Minqlx - 242 sounds under sound/funnysounds/.
       # The server downloads these at startup; clients get them via the
-      # qlx_workshopReferences above.
+      # qlx_workshopReferences above. Both are needed - one without the other
+      # means either the server or the clients are missing the files.
       WORKSHOP_IDS: |
         620087103
+        1733859113

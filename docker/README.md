@@ -5,8 +5,8 @@ trying things by hand. Built on [ql-docker](https://github.com/jamesla/ql-docker
 
 ## Before you start
 
-Put your SteamID64 in two places in `docker-compose.yaml` — `ACCESS` and
-`qlx_owner`. The second is the one that actually matters: `qlx_owner` is what
+Put your SteamID64 in `docker/.env` as `STEAM_ID=7656...`; the compose file
+reads it for both `ACCESS` and `qlx_owner`. The second is the one that matters: `qlx_owner` is what
 grants minqlx permission 5, and every `soundpunish` command needs level 3. Get
 this wrong and the commands are silently ignored, which looks exactly like a
 broken plugin.
@@ -47,7 +47,7 @@ because a Quake Live client running on the same box already holds 27960.
 You're client 0 if you're alone; `!id` lists everyone.
 
 ```
-!soundpunishtracks          # the packs that were indexed
+!soundpunishtracks          # the soundpacks that were indexed
 !soundpunishtracks nyan     # search for a sound
 !soundpunish 0              # default: scatman + music
 ```
@@ -66,8 +66,6 @@ Worth exercising too:
 
 ```
 !soundpunish 0 scatman 1      # one-minute sentence, auto-pardons
-!soundpunish 0 yousuck,taunt  # rotation, each played to its own length
-!soundpunish 0 funnysounds    # shuffled rotation from the whole pack
 !soundpunishes                # who's serving, and how long is left
 !unsoundpunish 0              # clearSounds + stopMusic
 ```

@@ -122,6 +122,7 @@ fake.send_server_command = lambda cid, cmd: SENT.append((cid, cmd))
 # Run "threads" inline so the soundpack scan is finished by the time the
 # constructor returns, and the tests stay deterministic.
 fake.thread = lambda func: func
+fake.next_frame = lambda func: func
 sys.modules["minqlx"] = fake
 
 CVARS["qlx_commandPrefix"] = "!"
@@ -140,16 +141,14 @@ soundpunish.time.time = lambda: CLOCK[0]
 # A fixed index, standing in for whatever a real scan would find, so the
 # behavioural tests below don't depend on anyone's pk3s. Real scanning is
 # exercised separately at the end against a pk3 built during the test.
-#   name -> (path, seconds, pack, is_custom)
+#   name -> (path, seconds, pack)
 TEST_SOUNDS = {
-    "impressive":  ("sound/vo_female/impressive1.ogg", 1.0, "pak00", False),
-    "humiliation": ("sound/vo_evil/humiliation1.ogg", 1.3, "pak00", False),
-    "taunt":       ("sound/player/lucy/taunt.wav", 2.5, "pak00", False),
-    "welcome":     ("sound/vo_evil/welcome.ogg", 2.6, "pak00", False),
-    "yousuck":     ("sound/misc/yousuck.ogg", 5.7, "pak00", False),
-    "metal":       ("sound/ct_ct3t3/djchronos_metal_atmosphere.ogg", 261.2, "pak00", False),
-    "scatman":     ("sound/funnysounds/Scatman.ogg", 5.0, "funnysounds", True),
-    "nyancat":     ("sound/funnysounds/NyanCat.ogg", 4.2, "funnysounds", True),
+    "yousuck":  ("sound/funnysounds/yousuck.ogg", 5.7, "funnysounds"),
+    "taunt":    ("sound/funnysounds/taunt.ogg", 2.5, "funnysounds"),
+    "metal":    ("sound/funnysounds/metal.ogg", 261.2, "funnysounds"),
+    "scatman":  ("sound/funnysounds/Scatman.ogg", 5.0, "funnysounds"),
+    "nyancat":  ("sound/funnysounds/NyanCat.ogg", 4.2, "funnysounds"),
+    "rekt":     ("sound/westcoastcrew/rekt.ogg", 1.9, "westcoastcrew"),
 }
 
 EMPTY_DIR = tempfile.mkdtemp(prefix="soundpunish-nopk3-")
@@ -189,7 +188,7 @@ def reset(perms=None, **cvars):
     p = soundpunish.soundpunish()
     p._index = dict(TEST_SOUNDS)
     p._by_path = {e[0].lower(): (e[0], e[1]) for e in TEST_SOUNDS.values()}
-    p._packs = {"pak00": 6, "funnysounds": 2}
+    p._packs = {"funnysounds": 5, "westcoastcrew": 1}
     p._scanning = False
     return p
 
@@ -263,30 +262,28 @@ with mock.patch.object(soundpunish.soundpunish, "players") as players:
     p2.hooks["frame"]()
     check("idle frame never touches the roster", not players.called)
 
-# --- 6. rotation: every sound holds the slot for exactly its own length -
-# yousuck 5.7s, taunt 2.5s, metal 261.2s. A fixed interval could not serve all
-# three without either gapping the long one or cutting the short ones.
+# --- 6. a sentence is one sound, and only one -------------------------
+# Rotations, comma lists and pack selectors are gone: naming a single sound is
+# the whole interface, which is what keeps every sound addressable.
 p = reset()
 victim, admin = ROSTER
-p.commands["soundpunish"](admin, ["!soundpunish", "0", "yousuck,taunt,metal"], None)
+p.commands["soundpunish"](admin, ["!soundpunish", "0", "yousuck"], None)
 p.hooks["frame"]()
 check("no fixed cadence when none was asked for", p._targets[7000]["interval"] is None)
-check("first sound plays", sounds() == ["sound/misc/yousuck.ogg"])
+check("the sound is stored on its own, not in a list",
+      p._targets[7000]["path"] == "sound/funnysounds/yousuck.ogg"
+      and abs(p._targets[7000]["length"] - 5.7) < 0.01)
 
 run(p, 5.6)
-check("yousuck holds its 5.7s", len(sounds()) == 1)
+check("holds its own 5.7s", len(sounds()) == 1)
 run(p, 0.3)
-check("then taunt, on yousuck's length", sounds()[-1] == "sound/player/lucy/taunt.wav")
+check("then repeats the same sound", sounds() == ["sound/funnysounds/yousuck.ogg"] * 2)
 
-run(p, 2.4)
-check("taunt holds its 2.5s", len(sounds()) == 2)
-run(p, 0.3)
-check("then metal", sounds()[-1] == "sound/ct_ct3t3/djchronos_metal_atmosphere.ogg")
-
-run(p, 240.0, step=10.0)
-check("metal holds its full 261.2s", len(sounds()) == 3)
-run(p, 22.0, step=1.0)
-check("then wraps to yousuck", sounds()[3:] == ["sound/misc/yousuck.ogg"])
+for rejected in ["yousuck,taunt", "funnysounds", "yousuck taunt"]:
+    p = reset()
+    victim, admin = ROSTER
+    p.commands["soundpunish"](admin, ["!soundpunish", "0", rejected], None)
+    check("refuses {!r} - one sound only".format(rejected), not p._targets)
 
 # --- 7. single named track uses its own length -------------------------
 p = reset()
@@ -294,7 +291,7 @@ victim, admin = ROSTER
 p.commands["soundpunish"](admin, ["!soundpunish", "0", "yousuck"], None)
 p.hooks["frame"]()
 run(p, 5.8)
-check("5.7s track loops on its own length", sounds() == ["sound/misc/yousuck.ogg"] * 2)
+check("5.7s track loops on its own length", sounds() == ["sound/funnysounds/yousuck.ogg"] * 2)
 
 # --- 8. interval cvar overrides, and the floor holds -------------------
 p = reset(qlx_soundPunishInterval="2")
@@ -317,7 +314,7 @@ p.commands["soundpunish"](admin, ["!soundpunish", "0"], None)
 run(p, 30.0)
 check("no music when disabled", not music())
 
-p = reset(qlx_soundPunishMusic="sound/misc/yousuck.ogg")
+p = reset(qlx_soundPunishMusic="sound/funnysounds/yousuck.ogg")
 victim, admin = ROSTER
 p.commands["soundpunish"](admin, ["!soundpunish", "0"], None)
 run(p, 30.0)
@@ -400,18 +397,19 @@ check("record written", list(stored) == ["7000"])
 revived = soundpunish.soundpunish()          # fresh instance, same db
 t = revived._targets.get(7000)
 check("record restored", t is not None)
-check("paths restored with their lengths", t["paths"] == [["sound/misc/yousuck.ogg", 5.7]])
+check("path restored", t["path"] == "sound/funnysounds/yousuck.ogg")
+check("length restored with it", abs(t["length"] - 5.7) < 0.01)
 check("natural pacing restored", t["interval"] is None)
 check("music restored", t["music"] == "music/sonic1.ogg")
 check("expiry restored", abs(t["expires"] - (1000.0 + 300.0)) < 0.01)
 
 SENT.clear()
 run(revived, soundpunish.ARM_DELAY + 0.2)
-check("restored sentence resumes", sounds() == ["sound/misc/yousuck.ogg"])
+check("restored sentence resumes", sounds() == ["sound/funnysounds/yousuck.ogg"])
 
 # --- 18. malformed and expired records are dropped on restore ---------
 DB.hashes[soundpunish.DB_KEY]["7002"] = "not json"
-DB.hashes[soundpunish.DB_KEY]["7003"] = '{"paths": []}'
+DB.hashes[soundpunish.DB_KEY]["7003"] = '{"path": ""}'
 revived2 = soundpunish.soundpunish()
 check("malformed records dropped", 7002 not in revived2._targets and 7003 not in revived2._targets)
 check("malformed records removed from db", set(DB.hgetall(soundpunish.DB_KEY)) == {"7000"})
@@ -456,21 +454,21 @@ check("bad id refused", not p._targets)
 
 # --- 22. resolution over the discovered index ---------------------------
 p = reset()
-for name in TEST_SOUNDS:
-    paths = p._resolve(name)
-    check("sound {} resolves with its length".format(name),
-          paths and len(paths) == 1 and paths[0][1] == TEST_SOUNDS[name][1])
+for name, (path, length, _pack) in TEST_SOUNDS.items():
+    check("sound {} resolves to its path and real length".format(name),
+          p._resolve(name) == (path, length))
 
+check("names are case-insensitive", p._resolve("SCATMAN") == p._resolve("scatman"))
 check("unknown name refused", p._resolve("nosuchsound") is None)
-check("a pack name rotates through the pack",
-      sorted(pl[0] for pl in p._resolve("funnysounds"))
-      == ["sound/funnysounds/NyanCat.ogg", "sound/funnysounds/Scatman.ogg"])
+check("a pack name is not a sound", p._resolve("funnysounds") is None)
+check("a comma list is not a sound", p._resolve("yousuck,taunt") is None)
+check("empty spec refused", p._resolve("   ") is None)
 check("a known path resolves to its real length, not the fallback",
-      p._resolve("sound/misc/yousuck.ogg") == [["sound/misc/yousuck.ogg", 5.7]])
+      p._resolve("sound/funnysounds/yousuck.ogg") == ("sound/funnysounds/yousuck.ogg", 5.7))
 check("an unknown path falls back to UNKNOWN_LENGTH",
-      p._resolve("sound/nope/other.ogg") == [["sound/nope/other.ogg",
-                                              soundpunish.UNKNOWN_LENGTH]])
-check("rotations are capped", len(p._resolve(",".join(["yousuck"] * 200))) <= soundpunish.MAX_ROTATION)
+      p._resolve("sound/nope/other.ogg") == ("sound/nope/other.ogg",
+                                             soundpunish.UNKNOWN_LENGTH))
+check("music/ paths refused as sfx", p._resolve("music/sonic1.ogg") is None)
 
 # --- 23. header parsers, against files written by the stdlib -----------
 # wave writes real RIFF files, so these durations are independent ground truth
@@ -539,6 +537,35 @@ try:
           "testpack_short" in scanned._index and "other_short" in scanned._index)
     check("bare duplicate name still resolves to one of them",
           scanned._index["short"][0].endswith("short.wav"))
+
+    # --- 24b. the stock pak is not a soundpack --------------------------
+    # pak00 is engine sounds, and the place where every .ogg/.wav duplicate
+    # lives. Skipping it is what keeps every indexed sound nameable.
+    stock_root = os.path.join(tmp, "stockroot")
+    os.makedirs(os.path.join(stock_root, "baseq3"))
+    shutil.copy(pk3, os.path.join(stock_root, "baseq3", "pak00.pk3"))
+    shutil.copy(pk3, os.path.join(stock_root, "baseq3", "mypack.pk3"))
+
+    mixed = reset(fs_basepath=stock_root, fs_homepath=stock_root)
+    mixed._index, mixed._by_path, mixed._packs = {}, {}, {}
+    mixed.scan()
+    check("stock pak00 is skipped entirely", "pak00" not in mixed._packs)
+    check("the soundpack beside it is indexed", mixed._packs == {"mypack": 3})
+
+    # Every sound the scan keeps must be reachable by some name - that is the
+    # whole reason for skipping stock.
+    named = set(e[0] for e in mixed._index.values())
+    check("every indexed sound is addressable by name",
+          named == set(p for p, _l in mixed._by_path.values()))
+
+    # --- 24c. a scan reports back to whoever asked for it ---------------
+    reporter = reset(fs_basepath=stock_root, fs_homepath=stock_root)
+    _victim, caller = ROSTER
+    caller.told = []
+    reporter.commands["soundpunishscan"](caller, ["!soundpunishscan"], None)
+    check("scan acknowledges the request", any("Rescan" in m for m in caller.told))
+    check("scan reports its summary to the caller",
+          any("sound(s)" in m and "mypack" in m for m in caller.told))
 
     # --- 25. an archive entry name is untrusted input -------------------
     # A pk3 is a file someone downloaded. Its entry names reach

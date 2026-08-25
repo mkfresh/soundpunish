@@ -61,12 +61,12 @@ All require permission 3.
 
 | Command | Does |
 |---|---|
-| `!soundpunish <id> [sound\|pack\|a,b,c] [minutes]` | Start. Sound defaults to `qlx_soundPunishTrack`, minutes to `qlx_soundPunishDefaultDuration` (0 = indefinite) |
+| `!soundpunish <id> [sound] [minutes]` | Start. Sound defaults to `qlx_soundPunishTrack`, minutes to `qlx_soundPunishDefaultDuration` (0 = indefinite) |
 | `!unsoundpunish <id>` / `!pardon <id>` | Stop, and forget it |
 | `!unsoundpunish all` | Stop for everyone |
 | `!soundpunishes` | Who's serving, on what, how long left |
 | `!soundpunishtracks [search]` | Lists packs, or searches the indexed sounds |
-| `!soundpunishscan` | Re-reads the soundpacks (permission 5) |
+| `!soundpunishscan` | Re-reads the soundpacks and reports the result (permission 5) |
 
 `!unsoundpunish` is the clean stop: it sends `clearSounds` + `stopMusic` and
 deletes the redis record.
@@ -77,7 +77,7 @@ That's deliberate; sentences are meant to survive restarts.
 
 | Cvar | Default | Meaning |
 |---|---|---|
-| `qlx_soundPunishTrack` | `scatman` | Sound or pack used when the command doesn't name one |
+| `qlx_soundPunishTrack` | `scatman` | Sound used when the command doesn't name one |
 | `qlx_soundPunishInterval` | `0` | `0` = every sound plays for its own length. Anything else forces that cadence in seconds |
 | `qlx_soundPunishMusic` | `music/sonic1.ogg` | Background track, on the separate `s_musicvolume` channel. Empty disables |
 | `qlx_soundPunishMusicInterval` | `20` | Re-send period. The engine loops music by itself; this only recovers from an `s_stop` |
@@ -88,31 +88,39 @@ That's deliberate; sentences are meant to survive restarts.
 
 ## Sounds
 
-At load the plugin reads every pk3 the server would load — `baseq3/*.pk3` plus anything under `steamapps/workshop/content/` 
-and indexes each file under `sound/`, taking its real length and channel count from the file's own header.
+At load the plugin reads the **soundpacks** — anything under
+`steamapps/workshop/content/`, plus any pk3 you dropped in `baseq3/` yourself —
+and indexes each file under `sound/`, taking its real length and channel count
+from the file's own header. Two packs is about 500 sounds in half a second, off
+the main thread.
 
-On a stock install plus one workshop pack that's about 1300 sounds in half a second, off the main thread.
+**The stock `pak00` is deliberately skipped.** It's a thousand engine sounds
+nobody wants to be sentenced to, and it ships `.ogg` and `.wav` of the same
+sound, so half of them would shadow the other half out of the name index.
+Skipping it is what makes every indexed sound addressable by name, with none
+left reachable only by path.
 
 Two things fall out of reading the headers rather than keeping a table:
 
 - **Length is exact**, so each sound can be followed by the next after precisely its own duration.
 - **Stereo files are dropped**, because the sfx loader refuses them and they would be silence in game.
 
-Address a sound by its filename, `scatman` or `nyancat`.
+A sentence is **one sound**. Name it by its filename, or give an explicit path
+for anything the scan didn't reach:
 
-Where a filename repeats across directories, e.g. `pak00` has a `taunt.wav` for every character, each gets a `parentdir_filename` name, so `lucy_taunt` and `keel_taunt` both work while the bare `taunt` goes to whichever was seen first.
+```
+!soundpunish 3 scatman
+!soundpunish 3 sound/funnysounds/NyanCat.ogg
+```
 
-| Spec | Gives you |
-|---|---|
-| `scatman` | that one sound, repeating |
-| `yousuck,taunt,djchronos_metal_atmosphere` | a rotation, each played to its own length |
-| `funnysounds` | a shuffled rotation from that whole pack |
-| `sound/misc/yousuck.ogg` | an explicit path |
+Where a filename repeats across packs, each also gets a `parentdir_filename`
+name, so `funnysounds_haha` and `westcoastcrew_haha` both work while the bare
+`haha` goes to whichever pack was scanned first.
 
-`!soundpunishtracks <text>` searches the index; with no argument it lists the packs. 
-`!soundpunishscan` re-reads them after you add a workshop item.
+`!soundpunishtracks <text>` searches the index; with no argument it lists the packs.
+`!soundpunishscan` re-reads them after you add a workshop item, and reports what
+it found straight back to you.
 
-Rotations are capped at 64 sounds, since they're persisted per player.
 A path the scan never saw is assumed to be 15s, so set `qlx_soundPunishInterval` if that's wrong.
 
 ## Custom sounds
@@ -134,12 +142,12 @@ Needs [uv](https://docs.astral.sh/uv/), [just](https://just.systems), and Docker
 ```bash
 uv sync          # pulls CPython 3.8, no dependencies to resolve
 just             # list every task
-just ci          # what you run before pushing: compile + 99 checks
+just ci          # what you run before pushing: compile + 105 checks
 ```
 
 | Task | Does |
 |---|---|
-| `just test` | The 99-check suite |
+| `just test` | The 105-check suite |
 | `just check` | Byte-compile the plugin and the suite |
 | `just compat` | Assert the source still parses as Python 3.8 |
 | `just up` | Start the test server and redis |
@@ -158,7 +166,14 @@ just ci          # what you run before pushing: compile + 99 checks
 `docker/docker-compose.yaml` bind-mounts `soundpunish.py` into the server, so the loop is edit,
 then `!reload soundpunish` in game. 
 
-Before `just up` will do anything, put your SteamID64 in `docker-compose.yaml` in both `ACCESS` and `qlx_owner`.
+Before `just up` will do anything, put your SteamID64 in `docker/.env` — the
+compose file reads `${STEAM_ID}` and the recipe refuses to start without it,
+because the symptom otherwise is a server where every command is silently
+ignored:
+
+```bash
+echo 'STEAM_ID=7656...' > docker/.env
+```
 
 Set `QL_IMAGE` to reuse a ql-docker image you already have and skip the ~1.1 GB pull:
 
