@@ -478,6 +478,21 @@ class soundpunish(minqlx.Plugin):
         very much not fine in a server frame.
         """
         self._scanning = True
+        try:
+            self._scan(caller)
+        except Exception as e:
+            # Without this the flag below stays set and the plugin is wedged:
+            # every later scan answers "already running" and every sentence
+            # answers "still reading the soundpacks", forever, with nothing
+            # said to whoever asked.
+            self.logger.exception("soundpunish: scan failed")
+            if caller:
+                self._tell(caller.id, caller.steam_id,
+                    "^1Scan failed: {}^7. See the server log.".format(type(e).__name__))
+        finally:
+            self._scanning = False
+
+    def _scan(self, caller):
         started = time.time()
         found, packs, skipped, unreadable = [], {}, 0, 0
 
@@ -500,6 +515,10 @@ class soundpunish(minqlx.Plugin):
 
             try:
                 entries, dropped = self._index_archive(archive, pack)
+            except Exception as e:
+                self.logger.warning("soundpunish: giving up on {}: {}".format(pk3, e))
+                unreadable += 1
+                continue
             finally:
                 archive.close()
 
@@ -512,7 +531,6 @@ class soundpunish(minqlx.Plugin):
 
         self._index, self._by_path = self._name_sounds(found)
         self._packs = packs
-        self._scanning = False
 
         if not self._index:
             self.logger.warning("soundpunish: found no usable sounds in {} pk3(s), "

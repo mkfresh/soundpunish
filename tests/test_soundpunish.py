@@ -567,6 +567,32 @@ try:
     check("scan reports its summary to the caller",
           any("sound(s)" in m and "mypack" in m for m in caller.told))
 
+    # --- 24d. a scan that blows up must not wedge the plugin ------------
+    # The failure this guards against: _scanning stays True, so every later
+    # scan answers "already running" and every sentence answers "still
+    # reading the soundpacks" - forever, with nothing said to anyone.
+    wedged = reset(fs_basepath=stock_root, fs_homepath=stock_root)
+    _victim, caller = ROSTER
+    caller.told = []
+    with mock.patch.object(soundpunish.soundpunish, "_index_archive",
+                           side_effect=RuntimeError("boom")):
+        wedged.commands["soundpunishscan"](caller, ["!soundpunishscan"], None)
+    check("a failing archive is survivable, not fatal", not wedged._scanning)
+    check("the scan still finishes and says which pack it gave up on",
+          any("unreadable" in m for m in caller.told))
+
+    # A hard failure inside scan() itself, past the per-archive guard.
+    wedged2 = reset(fs_basepath=stock_root, fs_homepath=stock_root)
+    _victim, caller2 = ROSTER
+    caller2.told = []
+    with mock.patch.object(soundpunish.soundpunish, "_name_sounds",
+                           side_effect=RuntimeError("boom")):
+        wedged2.commands["soundpunishscan"](caller2, ["!soundpunishscan"], None)
+    check("scan clears its flag even when it throws", not wedged2._scanning)
+    check("and still reports the failure", any("failed" in m.lower() for m in caller2.told))
+    wedged2.commands["soundpunish"](caller2, ["!soundpunish", "0", "scatman"], None)
+    check("sentences still work after a failed scan", bool(wedged2._targets))
+
     # --- 25. an archive entry name is untrusted input -------------------
     # A pk3 is a file someone downloaded. Its entry names reach
     # send_server_command, so they get the same allow-list as chat input.
